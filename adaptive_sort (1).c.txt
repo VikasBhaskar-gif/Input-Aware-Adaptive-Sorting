@@ -1,0 +1,213 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+
+#define RUN       32
+#define HASH_SIZE 200003
+
+typedef struct { double inv, dup, run, entropy; int n; } Profile;
+typedef struct Node { int key, count; struct Node *next; } Node;
+
+static void swap(int *a, int *b) { int t=*a; *a=*b; *b=t; }
+
+static Node **ht_new(void) { return calloc(HASH_SIZE, sizeof(Node*)); }
+static void ht_insert(Node **t, int k) {
+    unsigned h = (unsigned)(k<0?-k:k) % HASH_SIZE;
+    for (Node *c=t[h]; c; c=c->next) if (c->key==k) { c->count++; return; }
+    Node *nd = malloc(sizeof(Node));
+    nd->key=k; nd->count=1; nd->next=t[h]; t[h]=nd;
+}
+static void ht_free(Node **t) {
+    for (int i=0;i<HASH_SIZE;i++) for(Node *c=t[i],*nx;c;c=nx){nx=c->next;free(c);}
+    free(t);
+}
+
+static Profile profile(const int *a, int n) {
+    Profile p={0,0,0,0,n};
+    Node **t = ht_new();
+    long long inv=0; int run=1,maxr=1,dups=0;
+    for (int i=0;i<n;i++) {
+        ht_insert(t,a[i]);
+        if (i>0) {
+            if (a[i-1]>a[i]) inv++;
+            run=(a[i]>=a[i-1])?run+1:1;
+            if (run>maxr) maxr=run;
+        }
+    }
+    double H=0;
+    for (int i=0;i<HASH_SIZE;i++) for(Node *c=t[i];c;c=c->next){
+        if (c->count>1) dups+=c->count-1;
+        double pr=(double)c->count/n; H-=pr*log2(pr);
+    }
+    ht_free(t);
+    double mH=n>1?log2((double)n):1.0;
+    p.inv=(double)inv/(n-1); p.dup=(double)dups/n;
+    p.run=(double)maxr/n;    p.entropy=mH>0?H/mH:0;
+    return p;
+}
+
+static void ins_sort(int *a, int lo, int hi) {
+    for (int i=lo+1;i<=hi;i++) {
+        int k=a[i],l=lo,r=i;
+        while(l<r){int m=l+(r-l)/2;if(a[m]<=k)l=m+1;else r=m;}
+        if(i!=l){memmove(a+l+1,a+l,(i-l)*sizeof(int));a[l]=k;}
+    }
+}
+
+static void qsort3(int *a, int lo, int hi) {
+    while (lo<hi) {
+        if (hi-lo<16){ins_sort(a,lo,hi);return;}
+        int mid=lo+(hi-lo)/2;
+        if(a[lo]>a[mid])swap(&a[lo],&a[mid]);
+        if(a[lo]>a[hi])swap(&a[lo],&a[hi]);
+        if(a[mid]>a[hi])swap(&a[mid],&a[hi]);
+        int piv=a[mid],lt=lo,i=lo,gt=hi;
+        while(i<=gt){
+            if(a[i]<piv)swap(&a[lt++],&a[i++]);
+            else if(a[i]>piv)swap(&a[i],&a[gt--]);
+            else i++;
+        }
+        if(lt-lo<hi-gt){qsort3(a,lo,lt-1);lo=gt+1;}
+        else{qsort3(a,gt+1,hi);hi=lt-1;}
+    }
+}
+
+static void merge(int *a,int lo,int mid,int hi,int *tmp){
+    int i=lo,j=mid+1,k=lo;
+    memcpy(tmp+lo,a+lo,(hi-lo+1)*sizeof(int));
+    while(i<=mid&&j<=hi) a[k++]=(tmp[i]<=tmp[j])?tmp[i++]:tmp[j++];
+    while(i<=mid) a[k++]=tmp[i++];
+}
+
+static void timsort(int *a,int n,int *tmp){
+    for(int i=0;i<n;i+=RUN) ins_sort(a,i,(i+RUN-1<n-1)?i+RUN-1:n-1);
+    for(int sz=RUN;sz<n;sz*=2)
+        for(int lo=0;lo<n;lo+=2*sz){
+            int mid=lo+sz-1; if(mid>=n-1)break;
+            int hi=(lo+2*sz-1<n-1)?lo+2*sz-1:n-1;
+            merge(a,lo,mid,hi,tmp);
+        }
+}
+
+static const char *adaptive_sort(int *a, int n) {
+    if (n<=1) return "none";
+    Profile p=profile(a,n);
+    printf("  inv=%.3f  dup=%.3f  run=%.3f  entropy=%.3f\n",p.inv,p.dup,p.run,p.entropy);
+    if (p.inv<0.05) { ins_sort(a,0,n-1); return "Insertion Sort"; }
+    if (p.dup>0.60) { qsort3(a,0,n-1);   return "3-Way Quick Sort"; }
+    int *tmp=malloc(n*sizeof(int));
+    if (p.run>0.20&&tmp) { timsort(a,n,tmp); free(tmp); return "TimSort"; }
+    free(tmp); qsort3(a,0,n-1); return "3-Way Quick Sort";
+}
+
+static int sorted_ok(const int *a,int n){for(int i=1;i<n;i++)if(a[i]<a[i-1])return 0;return 1;}
+
+static void run_preset(void){
+    int e[][20]={
+        {1,2,3,4,5,6,8,7,9,10,11,12,13,14,15,16,17,18,19,20},
+        {3,1,2,3,3,1,2,3,1,3,2,3,1,3,2,1,3,3,2,3},
+        {1,2,3,4,5,6,7,8,9,10,1,2,3,4,5,6,7,8,9,10},
+        {1,3,5,7,9,2,4,6,8,10,11,13,15,12,14,16,18,17,19,20},
+        {14,3,9,1,7,12,5,18,2,16,11,6,20,8,4,17,10,13,15,19},
+        {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20},
+        {20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1}
+    };
+    const char *desc[]={"Nearly Sorted","High Duplicates","Long Runs","Moderate Runs","Random","Already Sorted","Reverse Sorted"};
+    for(int i=0;i<7;i++){
+        int a[20]; memcpy(a,e[i],20*sizeof(int));
+        printf("\n[%d] %s\n  Before: ",i+1,desc[i]);
+        for(int j=0;j<20;j++) printf("%d ",a[j]);
+        printf("\n");
+        const char *used=adaptive_sort(a,20);
+        printf("  Algorithm: %s\n  After:  ",used);
+        for(int j=0;j<20;j++) printf("%d ",a[j]);
+        printf("\n");
+    }
+}
+
+static void stress_test(void){
+    const int N=1000000;
+    int *base=malloc(N*sizeof(int)),*a=malloc(N*sizeof(int));
+    srand(42);
+    struct{const char*label;int type;}cases[]={
+        {"Uniform Random",0},{"Nearly Sorted 1%",1},
+        {"High Duplicates (50 vals)",2},{"Long Runs (20 blocks)",3}
+    };
+    printf("\n=== Stress Test n=1,000,000 ===\n");
+    for(int c=0;c<4;c++){
+        if(cases[c].type==0) for(int i=0;i<N;i++) base[i]=rand();
+        else if(cases[c].type==1){for(int i=0;i<N;i++)base[i]=i;for(int i=0;i<N/100;i++){int x=rand()%N,y=rand()%N;swap(&base[x],&base[y]);}}
+        else if(cases[c].type==2) for(int i=0;i<N;i++) base[i]=rand()%50;
+        else{int bl=N/20;for(int b=0;b<20;b++)for(int i=0;i<bl;i++)base[b*bl+i]=b*bl+i;}
+        memcpy(a,base,N*sizeof(int));
+        printf("\n[%s]\n",cases[c].label);
+        clock_t t0=clock();
+        const char *used=adaptive_sort(a,N);
+        double dt=(double)(clock()-t0)/CLOCKS_PER_SEC;
+        printf("  Algorithm: %s  |  Time: %.4fs  |  Sorted: %s\n",used,dt,sorted_ok(a,N)?"YES":"NO");
+    }
+    free(base); free(a);
+}
+
+static void realworld_demos(void){
+    printf("\n=== Real-World Application Demos ===\n");
+
+    printf("\n[Grade Roster — Nearly Sorted]\n");
+    int marks[]={92,88,91,85,90,78,95,82,87,93,80,76,89,84,97,73,86,79,94,81,88,77,96,83};
+    int n=24;
+    printf("  Before: "); for(int i=0;i<n;i++) printf("%d ",marks[i]); printf("\n");
+    adaptive_sort(marks,n);
+    printf("  After:  "); for(int i=0;i<n;i++) printf("%d ",marks[i]); printf("\n");
+
+    printf("\n[Sensor Temperatures — Long Runs]\n");
+    int temps[]={210,212,213,215,216,218,220,221,223,225,200,202,204,205,207,209,210,212,214,215,
+                 300,298,295,293,291,288,286,284,282,280,150,152,154,157,160,162,165,168,170,172};
+    int nt=40;
+    printf("  Before: "); for(int i=0;i<nt;i++) printf("%d ",temps[i]); printf("\n");
+    adaptive_sort(temps,nt);
+    printf("  After:  "); for(int i=0;i<nt;i++) printf("%d ",temps[i]); printf("\n");
+
+    printf("\n[Product Ratings — High Duplicates]\n");
+    int ratings[]={5,4,3,5,5,2,4,5,3,4,5,5,1,4,3,5,4,2,5,4,3,5,4,5,5,2,4,3,5,4};
+    int nr=30;
+    printf("  Before: "); for(int i=0;i<nr;i++) printf("%d ",ratings[i]); printf("\n");
+    adaptive_sort(ratings,nr);
+    printf("  After:  "); for(int i=0;i<nr;i++) printf("%d ",ratings[i]); printf("\n");
+
+    printf("\n[Network Latency — Random]\n");
+    int lat[]={142,37,89,215,63,178,24,301,56,194,77,133,42,267,91,158,18,229,84,112,
+               201,45,173,66,248,30,117,192,53,281,99,145,38,207,72,163,27,242,88,156};
+    int nl=40;
+    printf("  Before: "); for(int i=0;i<nl;i++) printf("%d ",lat[i]); printf("\n");
+    adaptive_sort(lat,nl);
+    printf("  After:  "); for(int i=0;i<nl;i++) printf("%d ",lat[i]); printf("\n");
+
+    printf("\n[Library Catalogue — Near-Sorted Append]\n");
+    int cat[]={512,5,10,20,30,50,70,80,90,100,110,120,130,140,150,160,170,180,190,200,210,220,230,240,250,260};
+    int nc=26;
+    printf("  Before: "); for(int i=0;i<nc;i++) printf("%d ",cat[i]); printf("\n");
+    adaptive_sort(cat,nc);
+    printf("  After:  "); for(int i=0;i<nc;i++) printf("%d ",cat[i]); printf("\n");
+}
+
+int main(void){
+    printf("=== Input-Aware Adaptive Sorting ===\n");
+    printf("1. Preset examples\n2. Custom array\n3. Stress test (n=1M)\n4. Real-world demos\n5. Run all\nChoice: ");
+    int ch; if(scanf("%d",&ch)!=1) return 1;
+    if(ch==1||ch==5) run_preset();
+    if(ch==2){
+        int n; printf("Elements: "); scanf("%d",&n);
+        int *a=malloc(n*sizeof(int));
+        printf("Enter %d values: ",n);
+        for(int i=0;i<n;i++) scanf("%d",&a[i]);
+        printf("Before: "); for(int i=0;i<n;i++) printf("%d ",a[i]); printf("\n");
+        adaptive_sort(a,n);
+        printf("After:  "); for(int i=0;i<n;i++) printf("%d ",a[i]); printf("\n");
+        free(a);
+    }
+    if(ch==3||ch==5) stress_test();
+    if(ch==4||ch==5) realworld_demos();
+    return 0;
+}
